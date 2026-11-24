@@ -1,0 +1,175 @@
+---
+# Bootstrap an internal CA and a server certificate with a SAN that matches
+# the listener. The CA (not the leaf) is the trust anchor distributed to
+# clients. Uses only ansible.builtin modules so no extra collections are needed.
+
+- name: Ensure the OpenBao TLS directories exist
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: openbao
+    mode: "0750"
+  loop: >-
+    {{ [openbao_tls_cert_file, openbao_tls_key_file, openbao_tls_ca_key_file,
+        openbao_tls_ca_cert_file, openbao_tls_leaf_cert_file,
+        openbao_tls_csr_file, openbao_tls_ext_file]
+       | map('dirname') | unique | list }}
+
+- name: Record the current TLS material state
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - "{{ openbao_tls_ca_key_file }}"
+    - "{{ openbao_tls_ca_cert_file }}"
+    - "{{ openbao_tls_key_file }}"
+    - "{{ openbao_tls_leaf_cert_file }}"
+    - "{{ openbao_tls_csr_file }}"
+    - "{{ openbao_tls_cert_file }}"
+  register: _openbao_tls_stat
+
+- name: Build a map of existing TLS files
+  ansible.builtin.set_fact:
+    _openbao_tls_exists: >-
+      {{ dict(_openbao_tls_stat.results | map(attribute='item') | list |
+              zip(_openbao_tls_stat.results | map(attribute='stat.exists') | list)) }}
+
+- name: Generate the internal CA private key
+  ansible.builtin.command: >
+    openssl genrsa -out {{ openbao_tls_ca_key_file }} {{ openbao_tls_key_size }}
+  args:
+    creates: "{{ openbao_tls_ca_key_file }}"
+    chdir: "{{ openbao_tls_cert_file | dirname }}"
+  when: not _openbao_tls_exists[openbao_tls_ca_key_file]
+
+- name: Generate the internal CA certificate
+  ansible.builtin.command: >
+    openssl req -x509 -new
+    -key {{ openbao_tls_ca_key_file }}
+    -sha256 -days {{ openbao_tls_ca_days }}
+    -subj "{{ openbao_tls_ca_subject }}"
+    -addext "basicConstraints=critical,CA:TRUE"
+    -addext "keyUsage=critical,keyCertSign,cRLSign"
+    -addext "subjectKeyIdentifier=hash"
+    -out {{ openbao_tls_ca_cert_file }}
+  args:
+    creates: "{{ openbao_tls_ca_cert_file }}"
+    chdir: "{{ openbao_tls_cert_file | dirname }}"
+  when: not _openbao_tls_exists[openbao_tls_ca_cert_file]
+  register: _openbao_tls_ca_cert
+
+- name: Generate the server private key
+  ansible.builtin.command: >
+    openssl genrsa -out {{ openbao_tls_key_file }} {{ openbao_tls_key_size }}
+  args:
+    creates: "{{ openbao_tls_key_file }}"
+    chdir: "{{ openbao_tls_cert_file | dirname }}"
+  when: not _openbao_tls_exists[openbao_tls_key_file]
+
+# Comments are intentional: changing subject or SANs changes this file and
+# therefore triggers CSR/certificate regeneration on the next run.
+- name: Render the server certificate extensions
+  ansible.builtin.copy:
+    dest: "{{ openbao_tls_ext_file }}"
+    content: |
+      # subject={{ openbao_tls_server_subject }}
+      # sans={{ openbao_tls_sans | join(',') }}
+      basicConstraints=critical,CA:FALSE
+      keyUsage=critical,digitalSignature,keyEncipherment
+      extendedKeyUsage=serverAuth
+      subjectAltName={{ openbao_tls_sans | join(',') }}
+      authorityKeyIdentifier=keyid,issuer
+    owner: root
+    group: root
+    mode: "0644"
+  register: _openbao_tls_ext
+
+- name: Generate the server CSR when its identity changes
+  ansible.builtin.command: >
+    openssl req -new
+    -key {{ openbao_tls_key_file }}
+    -subj "{{ openbao_tls_server_subject }}"
+    -out {{ openbao_tls_csr_file }}
+  args:
+    chdir: "{{ openbao_tls_cert_file | dirname }}"
+  when: _openbao_tls_ext.changed or not _openbao_tls_exists[openbao_tls_csr_file]
+  register: _openbao_tls_csr
+
+- name: Issue the server certificate from the internal CA
+  ansible.builtin.command: >
+    openssl x509 -req
+    -in {{ openbao_tls_csr_file }}
+    -CA {{ openbao_tls_ca_cert_file }}
+    -CAkey {{ openbao_tls_ca_key_file }}
+    -CAcreateserial
+    -out {{ openbao_tls_leaf_cert_file }}
+    -days {{ openbao_tls_cert_days }}
+    -sha256
+    -extfile {{ openbao_tls_ext_file }}
+  args:
+    chdir: "{{ openbao_tls_cert_file | dirname }}"
+  when:
+    - _openbao_tls_csr.changed
+      or not _openbao_tls_exists[openbao_tls_leaf_cert_file]
+      or _openbao_tls_ca_cert.changed
+  register: _openbao_tls_leaf
+  notify: Reload OpenBao
+
+- name: Read the leaf and CA certificates
+  ansible.builtin.slurp:
+    src: "{{ item }}"
+  loop:
+    - "{{ openbao_tls_leaf_cert_file }}"
+    - "{{ openbao_tls_ca_cert_file }}"
+  register: _openbao_tls_chain_parts
+
+# OpenBao expects the primary certificate first, then the CA certificate.
+- name: Deploy the full certificate chain to the listener
+  ansible.builtin.copy:
+    dest: "{{ openbao_tls_cert_file }}"
+    content: "{{ _openbao_tls_chain_parts.results[0].content | b64decode }}{{ _openbao_tls_chain_parts.results[1].content | b64decode }}"
+    owner: root
+    group: openbao
+    mode: "0644"
+  register: _openbao_tls_chain
+  notify: Reload OpenBao
+
+- name: Enforce ownership and permissions on the TLS material
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    owner: "{{ item.owner }}"
+    group: "{{ item.group }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - path: "{{ openbao_tls_ca_key_file }}"
+      owner: root
+      group: root
+      mode: "0600"
+    - path: "{{ openbao_tls_ca_cert_file }}"
+      owner: root
+      group: root
+      mode: "0644"
+    - path: "{{ openbao_tls_key_file }}"
+      owner: root
+      group: openbao
+      mode: "0640"
+    - path: "{{ openbao_tls_leaf_cert_file }}"
+      owner: root
+      group: openbao
+      mode: "0644"
+    - path: "{{ openbao_tls_csr_file }}"
+      owner: root
+      group: root
+      mode: "0640"
+
+- name: Install the internal CA into the host trust store
+  ansible.builtin.copy:
+    src: "{{ openbao_tls_ca_cert_file }}"
+    dest: "{{ openbao_tls_ca_trust_path }}"
+    remote_src: true
+    owner: root
+    group: root
+    mode: "0644"
+  when: openbao_tls_install_ca | bool
+  register: _openbao_tls_trust
+  notify: Update CA trust

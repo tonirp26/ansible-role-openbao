@@ -11,6 +11,7 @@ listener "tcp" {
   tls_cert_file                           = "{{ openbao_tls_cert_file }}"
   tls_key_file                            = "{{ openbao_tls_key_file }}"
   tls_min_version                         = "{{ openbao_tls_min_version }}"
+  tls_auto_reload                         = {{ openbao_tls_auto_reload | bool | ternary('true', 'false') }}
   disable_unauthed_rekey_endpoints        = true # This is set by default, security risk in public listeners
   disable_unauthed_generate_root_endpoints = true # This is set by default, security risk in public listeners
 

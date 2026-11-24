@@ -1,4 +1,8 @@
 ---
+- name: Update CA trust
+  ansible.builtin.command: update-ca-certificates
+  when: _openbao_tls_trust is defined and _openbao_tls_trust.changed
+
 - name: Reload OpenBao
   ansible.builtin.systemd_service:
     name: openbao

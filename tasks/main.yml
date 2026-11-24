@@ -46,6 +46,10 @@
     - openbao_audit_file_log_path | dirname != "."
     - openbao_audit_file_log_path not in ["stdout", "discard"]
 
+- name: Manage OpenBao TLS material
+  ansible.builtin.include_tasks: tls.yml
+  when: openbao_tls_manage | bool
+
 - name: Deploy OpenBao server configuration
   ansible.builtin.template:
     src: openbao.hcl.j2

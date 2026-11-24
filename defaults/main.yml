@@ -17,7 +17,31 @@ openbao_cluster_addr: "https://127.0.0.1:8201"
 openbao_tls_cert_file: "/opt/openbao/tls/tls.crt"
 openbao_tls_key_file: "/opt/openbao/tls/tls.key"
 openbao_tls_min_version: "tls12"
+openbao_tls_auto_reload: true
 openbao_disallow_metrics: true # Recomended for hardening a listener.
+
+# TLS material. By default the role bootstraps a small internal CA and issues
+# a server certificate with a SAN matching the listener. Set
+# openbao_tls_manage to false to bring your own certificate/key instead.
+openbao_tls_manage: true
+openbao_tls_ca_key_file: "/opt/openbao/tls/ca.key"
+openbao_tls_ca_cert_file: "/opt/openbao/tls/ca.crt"
+openbao_tls_leaf_cert_file: "/opt/openbao/tls/server.crt"
+openbao_tls_csr_file: "/opt/openbao/tls/tls.csr"
+openbao_tls_ext_file: "/opt/openbao/tls/server.ext"
+openbao_tls_key_size: 3072
+openbao_tls_ca_days: 3650
+openbao_tls_cert_days: 365
+openbao_tls_ca_subject: "/O=OpenBao/CN=OpenBao Internal CA"
+openbao_tls_server_subject: "/O=OpenBao/CN=OpenBao"
+# SAN entries must be written with their prefix, e.g. "IP:127.0.0.1" or
+# "DNS:bao.internal". Keep them in sync with openbao_listen_address/api_addr.
+openbao_tls_sans:
+  - "IP:127.0.0.1"
+  - "DNS:localhost"
+# Trust the issuing CA on the host so `bao status` works without BAO_CACERT.
+openbao_tls_install_ca: true
+openbao_tls_ca_trust_path: "/usr/local/share/ca-certificates/openbao-ca.crt"
 
 # Storage and audit
 openbao_storage_backend: "pebbledb"
