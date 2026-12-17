@@ -59,3 +59,9 @@
     mode: "{{ openbao_config_mode }}"
     validate: "/usr/bin/bao operator validate-config -config=%s"
   notify: Reload OpenBao
+
+- name: Ensure OpenBao is started and enabled at boot
+  ansible.builtin.systemd_service:
+    name: openbao
+    state: started
+    enabled: true
